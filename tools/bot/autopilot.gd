@@ -120,6 +120,11 @@ var _bombs: Array[Dictionary] = []
 var _coins: Array[Vector2] = []
 var _solids: Array[Vector2] = []
 var _spikes: Array[Spikes] = []
+# The cell of each of those spikes, in the same order.
+var _spike_cells: Array[Rect2] = []
+# The player's body, from its feet.
+var _body_offset: Vector2
+var _body_radius: float
 
 @onready var game: Node2D = get_parent()
 @onready var player: CharacterBody2D = game.player
@@ -229,7 +234,8 @@ func _observe() -> void:
 	_enemies.clear()
 	var centers: Dictionary[Node, Vector2] = {}
 	var waiting_since: Dictionary[Node, float] = {}
-	var body_radius := _radius(_body)
+	_body_offset = _body.position * player.scale
+	_body_radius = _radius(_body)
 	for enemy in get_tree().get_nodes_in_group("Enemies"):
 		if not Enemies.is_alive(enemy):
 			continue
@@ -251,7 +257,7 @@ func _observe() -> void:
 			rushes_in = enemy.timer.time_left
 			rush_direction = enemy.rush_direction
 			velocity = Vector2.ZERO
-		_enemies.append({node = enemy, center = center, velocity = velocity, reach = _radius(shape) + body_radius,
+		_enemies.append({node = enemy, center = center, velocity = velocity, reach = _radius(shape) + _body_radius,
 			origin_offset = enemy.global_position - center, chases = Enemies.chases(enemy), speed = enemy.get("speed"),
 			rushes_in = rushes_in, rush_direction = rush_direction})
 	_enemy_centers = centers
@@ -267,6 +273,8 @@ func _observe() -> void:
 	_coins.clear()
 	_solids.clear()
 	_spikes.clear()
+	_spike_cells.clear()
+	var tile_size := Vector2(dungeon.tile_set.tile_size)
 	var reach: float = _plan_seconds() * player.SPEED + SOLID_RANGE
 	for child in dungeon.get_children():
 		if child.global_position.distance_to(player.global_position) > reach:
@@ -275,6 +283,7 @@ func _observe() -> void:
 			_solids.append(child.global_position)
 		elif child is Spikes:
 			_spikes.append(child)
+			_spike_cells.append(Rect2(child.global_position - tile_size / 2, tile_size))
 		elif child.scene_file_path == COIN_SCENE and not child.picked_up_already:
 			_coins.append(child.get_node("CollisionShape2D").global_position)
 
@@ -320,26 +329,21 @@ func _may_collide(from: Vector2) -> bool:
 # Spikes that will be up by then stop the player's body at their edge. One they rose over, which
 # overlaps their Occupants area, passes.
 func _enters_raised_spikes(from: Vector2, to: Vector2, time: float) -> bool:
-	for spikes in _spikes:
-		if not spikes.is_up_in(time):
+	for i in _spikes.size():
+		# Few spikes are this close, and working out when they rise takes far longer.
+		var to_gap := _gap_to(_spike_cells[i], to)
+		if to_gap >= 0.0:
 			continue
-		var from_gap := _gap_to(spikes, from)
-		var to_gap := _gap_to(spikes, to)
-		if from_gap >= -SPIKES_OCCUPANTS_INSET and to_gap < 0.0 and to_gap < from_gap:
+		var from_gap := _gap_to(_spike_cells[i], from)
+		if from_gap >= -SPIKES_OCCUPANTS_INSET and to_gap < from_gap and _spikes[i].is_up_in(time):
 			return true
 	return false
 
 
-func _cell(spikes: Spikes) -> Rect2:
-	var tile_size := Vector2(dungeon.tile_set.tile_size)
-	return Rect2(spikes.global_position - tile_size / 2, tile_size)
-
-
-# How far the player's body is from the spikes' cell, below zero while they overlap.
-func _gap_to(spikes: Spikes, feet: Vector2) -> float:
-	var cell := _cell(spikes)
-	var body := feet + _body.position * player.scale
-	return body.distance_to(body.clamp(cell.position, cell.end)) - _radius(_body)
+# How far the player's body is from the cell, below zero while they overlap.
+func _gap_to(cell: Rect2, feet: Vector2) -> float:
+	var body := feet + _body_offset
+	return body.distance_to(body.clamp(cell.position, cell.end)) - _body_radius
 
 
 func _follow_scroll(sim: Sim) -> void:
@@ -362,7 +366,7 @@ func _add_costs(sim: Sim) -> void:
 	_add_hazard_cost(sim)
 	if sim.ended:
 		return
-	var body := sim.position + _body.position * player.scale
+	var body := sim.position + _body_offset
 	for i in _enemies.size():
 		var enemy := _enemies[i]
 		# Chasers turn after the player, and rushers set off along their marked line, or else at
@@ -389,7 +393,7 @@ func _add_costs(sim: Sim) -> void:
 		elif sim.time < bomb.explodes_in:
 			sim.cost += BOMB_PRESSURE * _frame_seconds
 	for coin in _coins:
-		if not sim.coins_taken.has(coin) and body.distance_to(coin) < _radius(_body) + COIN_RADIUS:
+		if not sim.coins_taken.has(coin) and body.distance_to(coin) < _body_radius + COIN_RADIUS:
 			sim.coins_taken[coin] = true
 			# Sooner coins are surer coins.
 			sim.cost -= COIN_VALUE * (1.0 - sim.time / (2.0 * _plan_seconds()))
